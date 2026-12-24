@@ -2,7 +2,7 @@
 
 A [SwiftBar](https://swiftbar.app) plugin that shows your Claude plan usage in the macOS menu bar as two small gauges: the current 5-hour session and the weekly limit. Click it for the details.
 
-<p style="text-align: center;"><img src="screenshots/dropdown.png" width="320" alt="The dropdown menu"></p>
+<div style="width: 100%; text-align: center;"><img src="screenshots/dropdown.png" width="320" alt="The dropdown menu"></div>
 
 ## Disclaimers
 
