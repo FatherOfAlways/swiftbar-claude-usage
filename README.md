@@ -2,7 +2,7 @@
 
 A [SwiftBar](https://swiftbar.app) plugin that shows your Claude plan usage in the macOS menu bar as two small gauges: the current 5-hour session and the weekly limit. Click it for the details.
 
-<div style="width: 100%; text-align: center;"><img src="screenshots/dropdown.png" width="320" alt="The dropdown menu"></div>
+<div align="center"><img src="assets/dropdown.png" width="320" alt="The dropdown menu"></div>
 
 ## Disclaimers
 
@@ -43,15 +43,15 @@ The `5m` in the file name tells SwiftBar to refresh every 5 minutes. You can ren
 
 | Gauge | Dark | Light |
 |---|---|---|
-| Normal | <img src="screenshots/normal-dark.png" width="70"> | <img src="screenshots/normal-light.png" width="70"> |
-| Monochrome | <img src="screenshots/monochrome-dark.png" width="70"> | <img src="screenshots/monochrome-light.png" width="70"> |
+| Normal | <img src="assets/normal-dark.png" width="70"> | <img src="assets/normal-light.png" width="70"> |
+| Monochrome | <img src="assets/monochrome-dark.png" width="70"> | <img src="assets/monochrome-light.png" width="70"> |
 
 ### Warning states
 
 | State | Dark | Light | What to do |
 |---|---|---|---|
-| **Red:** login missing, expired or rejected | <img src="screenshots/login-dark.png" width="70"> | <img src="screenshots/login-light.png" width="70"> | Run `claude` in Terminal. That refreshes the login, and the gauges come back at the next refresh. |
-| **Orange:** the data is more than 30 minutes old (network problem or rate limiting) | <img src="screenshots/stale-dark.png" width="70"> | <img src="screenshots/stale-light.png" width="70"> | Usually nothing. It clears once a refresh succeeds. |
+| **Red:** login missing, expired or rejected | <img src="assets/login-dark.png" width="70"> | <img src="assets/login-light.png" width="70"> | Run `claude` in Terminal. That refreshes the login, and the gauges come back at the next refresh. |
+| **Orange:** the data is more than 30 minutes old (network problem or rate limiting) | <img src="assets/stale-dark.png" width="70"> | <img src="assets/stale-light.png" width="70"> | Usually nothing. It clears once a refresh succeeds. |
 
 While a warning shows, the gauges keep the last known values, and the dropdown says what went wrong and when the data is from.
 
