@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # <xbar.title>Claude Usage</xbar.title>
-# <xbar.version>v1.0.0</xbar.version>
+# <xbar.version>v1.1.0</xbar.version>
 # <xbar.author>FatherOfAlways</xbar.author>
 # <xbar.author.github>FatherOfAlways</xbar.author.github>
 # <xbar.abouturl>https://github.com/FatherOfAlways/swiftbar-claude-usage</xbar.abouturl>
@@ -13,8 +13,9 @@
 #
 # Data source: https://api.anthropic.com/api/oauth/usage (the same endpoint Claude
 # Code's /usage uses). Auth is the OAuth token Claude Code stores in the macOS
-# Keychain ("Claude Code-credentials"). The token is only read, never refreshed or
-# written; Claude Code refreshes it itself whenever you run it.
+# Keychain ("Claude Code-credentials"). With AUTO_RENEW on, an expired token is
+# renewed and saved back to the same Keychain item, the way Claude Code does it,
+# but only when Claude Code is not running (see the README for the small risk).
 #
 # Menu bar: left gauge = current 5-hour session, right gauge = weekly (all models).
 # The thin tick on each gauge marks how far through that window you are, so a fill
@@ -43,6 +44,9 @@ GAUGE_GAP_PT = 6              # space between the two gauges in points
 MONOCHROME = False            # menu bar gauges in one colour (dropdown keeps green/yellow/orange/red)
 MONOCHROME_COLOR = "#017AFF"  # hex colour used when MONOCHROME is True
 STALE_AFTER_MIN = 30          # warn in the menu bar when the data is older than this
+AUTO_RENEW = True             # renew an expired Claude Code login token (see README: small risk)
+RENEW_GRACE_MIN = 10          # only renew once the token has been expired this long
+RENEW_RETRY_MIN = 30          # after a failed renewal, wait this long before trying again
 WARN_AUTH_COLOR = "#FF3B30"   # gauge + "!" colour when the login is missing/expired
 WARN_STALE_COLOR = "#FF9500"  # gauge + "!" colour when data is just old (network/rate limit)
 CACHE = os.path.expanduser("~/Library/Caches/swiftbar-claude-usage.json")
@@ -50,6 +54,9 @@ USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 USAGE_PAGE = "https://claude.ai/settings/usage"
 KEYCHAIN_SERVICE = "Claude Code-credentials"
 CRED_FILE = os.path.expanduser("~/.claude/.credentials.json")
+RENEW_STATE = os.path.expanduser("~/Library/Caches/swiftbar-claude-usage-renew.json")
+TOKEN_URL = "https://api.anthropic.com/v1/oauth/token"
+CLAUDE_CODE_CLIENT_ID = "9d1c250a-e61b-44d9-88ed-5944d1962f5e"
 # -----------------------------------------------------------------------------
 
 DARK = os.environ.get("OS_APPEARANCE", "Dark").lower() == "dark"
@@ -87,8 +94,13 @@ def hexc(rgb):
 
 
 # ------------------------------------------------------------- credentials ---
-def get_token():
-    raw = None
+class SoftAuthError(Exception):
+    """Login problem that should not turn the gauges red (yet)."""
+
+
+def read_creds():
+    """Returns (creds_dict, source, account). source is "keychain" or "file"."""
+    raw, account = None, None
     try:
         raw = subprocess.run(
             ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
@@ -96,19 +108,138 @@ def get_token():
         ).stdout.strip()
     except Exception:
         pass
-    if not raw and os.path.exists(CRED_FILE):
+    if raw:
+        try:
+            attrs = subprocess.run(
+                ["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE],
+                capture_output=True, text=True, timeout=10,
+            ).stdout
+            m = re.search(r'"acct"<blob>="([^"]*)"', attrs)
+            account = m.group(1) if m else None
+        except Exception:
+            pass
+        return json.loads(raw), "keychain", account
+    if os.path.exists(CRED_FILE):
         with open(CRED_FILE) as f:
-            raw = f.read()
-    if not raw:
+            return json.load(f), "file", None
+    return None, None, None
+
+
+def write_creds(creds, source, account):
+    data = json.dumps(creds, separators=(",", ":"))
+    if source == "file":
+        tmp = CRED_FILE + ".tmp"
+        with open(tmp, "w") as f:
+            f.write(data)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, CRED_FILE)
+        return
+    if not account:
+        raise RuntimeError("Can't renew: Keychain item has no account name.")
+    # Fed through stdin (security -i) so the secret never shows up in the process list.
+    cmd = 'add-generic-password -U -a "%s" -s "%s" -X %s\n' % (
+        account.replace('"', '\\"'), KEYCHAIN_SERVICE, data.encode().hex())
+    subprocess.run(["/usr/bin/security", "-i"], input=cmd, capture_output=True,
+                   text=True, timeout=15)
+
+
+def claude_code_running():
+    try:
+        r = subprocess.run(["/usr/bin/pgrep", "-f", "(^|/)claude( |$)"],
+                           capture_output=True, timeout=5)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def renew_state(update=None):
+    try:
+        with open(RENEW_STATE) as f:
+            st = json.load(f)
+    except Exception:
+        st = {}
+    if update is not None:
+        st.update(update)
+        try:
+            with open(RENEW_STATE, "w") as f:
+                json.dump(st, f)
+        except OSError:
+            pass
+    return st
+
+
+def renew(creds, source, account):
+    """Swaps the refresh token for a new token pair and saves it where Claude Code keeps it."""
+    oauth = creds["claudeAiOauth"]
+    used_refresh = oauth.get("refreshToken")
+    if not used_refresh:
+        raise RuntimeError("Token expired and there is no refresh token. Run `claude` in Terminal.")
+    body = json.dumps({"grant_type": "refresh_token", "refresh_token": used_refresh,
+                       "client_id": CLAUDE_CODE_CLIENT_ID}).encode()
+    req = urllib.request.Request(TOKEN_URL, data=body, method="POST", headers={
+        "Content-Type": "application/json", "Accept": "application/json",
+        "User-Agent": "swiftbar-claude-usage/1.1",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            tok = json.load(r)
+    except urllib.error.HTTPError as e:
+        renew_state({"last_fail": time.time(), "last_error": "HTTP %d" % e.code})
+        raise RuntimeError("Auto-renew failed (HTTP %d). Run `claude` in Terminal." % e.code)
+    except urllib.error.URLError as e:
+        raise SoftAuthError("Auto-renew couldn't connect: %s" % e.reason)
+
+    # Did Claude Code renew while we were busy? Then its login wins and ours is dropped.
+    current, _, _ = read_creds()
+    cur = (current or {}).get("claudeAiOauth") or {}
+    if cur.get("refreshToken") != used_refresh:
+        return cur.get("accessToken"), cur.get("subscriptionType")
+
+    oauth["accessToken"] = tok["access_token"]
+    if tok.get("refresh_token"):
+        oauth["refreshToken"] = tok["refresh_token"]
+    oauth["expiresAt"] = int((time.time() + float(tok.get("expires_in", 3600))) * 1000)
+    def saved():
+        check, _, _ = read_creds()
+        return ((check or {}).get("claudeAiOauth") or {}).get("accessToken") == tok["access_token"]
+
+    write_creds(creds, source, account)
+    if not saved() and source == "keychain":
+        # Fallback: plain arguments (the secret is briefly visible in the process list).
+        subprocess.run(["/usr/bin/security", "add-generic-password", "-U", "-a", account or "",
+                        "-s", KEYCHAIN_SERVICE, "-X",
+                        json.dumps(creds, separators=(",", ":")).encode().hex()],
+                       capture_output=True, timeout=15)
+    if not saved():
+        renew_state({"last_fail": time.time(), "last_error": "save failed"})
+        raise RuntimeError("Renewed the token but couldn't save it. Run `claude` in Terminal.")
+    renew_state({"last_ok": time.time(), "last_error": None})
+    return oauth["accessToken"], oauth.get("subscriptionType")
+
+
+def get_token():
+    creds, source, account = read_creds()
+    if not creds:
         raise RuntimeError("No Claude Code login in Keychain. Needs the Claude Code CLI (not the desktop app): run `claude` in Terminal and /login.")
-    oauth = json.loads(raw).get("claudeAiOauth") or {}
+    oauth = creds.get("claudeAiOauth") or {}
     token = oauth.get("accessToken")
     if not token:
         raise RuntimeError("Claude Code credentials have no access token.")
     exp = oauth.get("expiresAt")
-    if exp and exp / 1000 < time.time():
+    if not exp or exp / 1000 > time.time():
+        return token, oauth.get("subscriptionType")
+
+    expired_for = time.time() - exp / 1000
+    if not AUTO_RENEW:
         raise RuntimeError("Login token expired. Run `claude` in Terminal (the CLI, not the desktop app) to refresh it.")
-    return token, oauth.get("subscriptionType")
+    if expired_for < RENEW_GRACE_MIN * 60:
+        raise SoftAuthError("Login token just expired; auto-renew waits %d min in case Claude Code renews it." % RENEW_GRACE_MIN)
+    if claude_code_running():
+        raise SoftAuthError("Login token expired; auto-renew waits while Claude Code is running.")
+    st = renew_state()
+    if st.get("last_fail") and time.time() - st["last_fail"] < RENEW_RETRY_MIN * 60:
+        raise RuntimeError("Auto-renew failed (%s). Run `claude` in Terminal." % st.get("last_error"))
+    return renew(creds, source, account)
 
 
 # -------------------------------------------------------------------- fetch ---
@@ -140,6 +271,8 @@ def fetch():
                429: "Rate limited by the API — showing last data."}.get(e.code, "HTTP %d" % e.code)
     except urllib.error.URLError as e:
         err = "Network error: %s" % e.reason
+    except SoftAuthError as e:  # expired, but auto-renew is waiting: not a red warning yet
+        err = str(e)
     except RuntimeError as e:   # raised by get_token(): no login / expired token
         err, kind = str(e), "auth"
     except Exception as e:

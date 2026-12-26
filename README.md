@@ -69,6 +69,9 @@ The settings are at the top of the file:
 | `MONOCHROME` | `False` | Draw the menu bar gauges in one colour. The dropdown keeps the level colours. |
 | `MONOCHROME_COLOR` | `#017AFF` | The colour used when `MONOCHROME` is on |
 | `STALE_AFTER_MIN` | `30` | How old the data can get, in minutes, before the orange warning shows |
+| `AUTO_RENEW` | `True` | Renew an expired Claude Code login token (see [How it works](#how-it-works)) |
+| `RENEW_GRACE_MIN` | `10` | How long the token has to be expired, in minutes, before the plugin renews it |
+| `RENEW_RETRY_MIN` | `30` | After a failed renewal, how long to wait, in minutes, before trying again |
 | `WARN_AUTH_COLOR` | `#FF3B30` | Colour of the login warning |
 | `WARN_STALE_COLOR` | `#FF9500` | Colour of the old-data warning |
 
@@ -76,7 +79,12 @@ The settings are at the top of the file:
 
 - The plugin reads the OAuth access token that Claude Code keeps in the macOS Keychain, under "Claude Code-credentials". If that item isn't there, it tries `~/.claude/.credentials.json` instead.
 - It requests `https://api.anthropic.com/api/oauth/usage`, the same endpoint Claude Code's `/usage` command uses, and draws the gauges from the result.
-- **It only reads the token.** It never refreshes it or writes anything to the Keychain, so it can't interfere with Claude Code's own login. The downside is that the token expires a few hours after you last used Claude Code. When it does, you'll see the red warning until you run `claude` again.
+- **Auto-renew (on by default):** the token expires a few hours after you last used Claude Code. When that happens, the plugin renews it the way Claude Code does and saves the new token back to the same Keychain item, so the gauges stay live. To avoid getting in Claude Code's way, it only does this when:
+  - the token has been expired for at least 10 minutes (a running Claude Code renews it before it expires),
+  - no `claude` process is running, and
+  - the stored login hasn't changed while it was renewing. If Claude Code renewed first, the plugin keeps Claude Code's login and drops its own.
+
+  **The risk:** each renewal replaces the previous login. If you start `claude` at the exact moment the plugin renews, Claude Code can end up with an outdated login and ask you to `/login` again. That's unlikely, but if it bothers you, set `AUTO_RENEW = False`. The plugin then never writes to the Keychain, and you'll see the red warning until you run `claude` yourself.
 - The last good response is cached in `~/Library/Caches/swiftbar-claude-usage.json`, so a failed refresh still shows the last values. The token is never stored there. The only server the plugin talks to is `api.anthropic.com`.
 - The usage endpoint isn't officially documented, so it could change without notice.
 
@@ -90,4 +98,5 @@ To see what the plugin prints, without the image data, run:
 
 - **"No Claude Code login in Keychain":** log in to the Claude Code CLI with `claude` and then `/login`.
 - **"Login token expired":** run `claude` in Terminal once.
+- **"Auto-renew failed (HTTP …)":** the renewal was refused. Run `claude` in Terminal once. If it keeps happening, set `AUTO_RENEW = False`.
 - **Nothing shows up in the menu bar:** check that the file is executable (`chmod +x`) and that its name still ends in `.5m.py`, or another interval.
